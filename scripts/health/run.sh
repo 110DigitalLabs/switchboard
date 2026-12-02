@@ -31,6 +31,9 @@ git -C "$repo" fetch -q --prune origin
 git -C "$repo" checkout -q -f main
 git -C "$repo" reset -q --hard origin/main
 git -C "$repo" clean -q -fd -e build/ -e dist/
+# Commits the job makes (fixes, version bumps) carry this identity.
+[[ -n "${SWITCHBOARD_GIT_NAME:-}" ]] && git -C "$repo" config user.name "$SWITCHBOARD_GIT_NAME"
+[[ -n "${SWITCHBOARD_GIT_EMAIL:-}" ]] && git -C "$repo" config user.email "$SWITCHBOARD_GIT_EMAIL"
 
 # Runs older than 60 days are only clutter.
 find "$base/runs" -mindepth 1 -maxdepth 1 -type d -mtime +60 -exec rm -rf {} + 2>/dev/null || true

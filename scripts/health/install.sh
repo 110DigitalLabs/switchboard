@@ -31,6 +31,9 @@ if [[ ! -f "$base/env" ]]; then
     cat >"$base/env" <<EOF
 # Read by run.sh before each health check.
 SWITCHBOARD_ORIGIN=$origin
+# Identity for the job's commits; empty uses your global git config.
+SWITCHBOARD_GIT_NAME="$(git config user.name)"
+SWITCHBOARD_GIT_EMAIL="$(git config user.email)"
 # "yes" lets the agent release a narrow, tested fix on its own (see prompt.md).
 AUTO_RELEASE=${AUTO_RELEASE:-yes}
 MIN_HOURS_BETWEEN_RELEASES=24
