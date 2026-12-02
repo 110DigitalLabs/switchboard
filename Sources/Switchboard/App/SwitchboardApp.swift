@@ -98,10 +98,16 @@ struct SwitchboardApp: App {
         }
         .commands {
             SessionCommands(store: store, voice: voice)
+            HelpCommands()
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { Task { await updater.checkFromMenu() } }
             }
         }
+
+        Window("Report a Problem", id: ReportProblemView.windowID) {
+            ReportProblemView()
+        }
+        .windowResizability(.contentSize)
 
         Settings {
             SettingsView()
