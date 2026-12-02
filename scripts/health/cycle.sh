@@ -33,6 +33,10 @@ FORBIDDEN='^(scripts/|Casks/|\.github/|\.claude/|project\.yml$|Switchboard\.xcod
 MAX_LINES=200
 RELEASABLE='^(crash|stuck|hang|regression|metrickit):'
 
+# The agent's code runs during tests and could plant git hooks. No hook runs
+# for any git command from this script or the release scripts it starts.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
+
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
 notify() {
@@ -53,6 +57,11 @@ xctest() { # xctest LOG [extra xcodebuild args...]
     (cd "$repo" && xcodegen generate -q && xcodebuild -project Switchboard.xcodeproj -scheme Switchboard \
         -derivedDataPath build/DerivedData -skipPackagePluginValidation -skipMacroValidation test "$@") \
         >"$out" 2>&1
+}
+
+# A hash of the clone's git config and hooks; compared before and after the agent.
+git_fingerprint() {
+    { cat "$repo/.git/config"; find "$repo/.git/hooks" -type f -exec shasum {} + 2>/dev/null | sort; } | shasum | cut -d' ' -f1
 }
 
 release_allowed() {
@@ -136,14 +145,14 @@ gate() {
     grep -Eq "$RELEASABLE" <<<"$signatures" || { echo "only crashes, hangs and regressions ship on their own"; return; }
     [[ "$test_id" =~ ^SwitchboardTests/[A-Za-z0-9_]+/[A-Za-z0-9_]+\(\)$ ]] || { echo "no usable test_id (got '$test_id')"; return; }
     local changed lines
-    changed=$(git -C "$repo" diff --name-only origin/main..."$branch")
+    changed=$(git -C "$repo" diff --no-renames --name-only origin/main..."$branch")
     [[ -n "$changed" ]] || { echo "the branch changes nothing"; return; }
     if grep -Eq "$FORBIDDEN" <<<"$changed"; then
         echo "touches protected paths: $(grep -E "$FORBIDDEN" <<<"$changed" | tr '\n' ' ')"
         return
     fi
     grep -q '^Tests/' <<<"$changed" || { echo "adds no test"; return; }
-    lines=$(git -C "$repo" diff --numstat origin/main..."$branch" -- . ':!Switchboard.xcodeproj' |
+    lines=$(git -C "$repo" diff --no-renames --numstat origin/main..."$branch" -- . ':!Switchboard.xcodeproj' |
         awk '{ n += $1 + $2 } END { print n + 0 }')
     ((lines <= MAX_LINES)) || { echo "changes $lines lines; the limit is $MAX_LINES"; return; }
 
@@ -156,11 +165,26 @@ gate() {
     fi
     # The new test fails against origin/main's app code.
     git -C "$repo" checkout -q origin/main -- Sources
-    local fn=${test_id##*/}
-    xctest "$run_dir/gate-before.log" "-only-testing:$test_id" || true
+    local result="$run_dir/gate-before.xcresult"
+    rm -rf "$result"
+    xctest "$run_dir/gate-before.log" -resultBundlePath "$result" "-only-testing:$test_id" || true
     git -C "$repo" checkout -q -f "$branch"
-    if ! grep -E "${fn//[()]/.}.*(failed|recorded an issue)" "$run_dir/gate-before.log" >/dev/null; then
-        echo "$test_id does not fail on origin/main (gate-before.log)"
+    # The result bundle, not the log, must show the test ran and failed; a
+    # build that fails runs no test and does not count.
+    if ! xcrun xcresulttool get test-results tests --path "$result" --compact 2>/dev/null |
+        python3 -c '
+import json, sys
+target = sys.argv[1].split("/", 1)[1]
+def cases(node):
+    if node.get("nodeType") == "Test Case":
+        yield node
+    for child in node.get("children", []):
+        yield from cases(child)
+found = [n for root in json.load(sys.stdin).get("testNodes", []) for n in cases(root)
+         if n.get("nodeIdentifier") == target]
+sys.exit(0 if found and all(n.get("result") == "Failed" for n in found) else 1)
+' "$test_id"; then
+        echo "$test_id did not run and fail on origin/main (gate-before.log)"
         return
     fi
 }
@@ -214,8 +238,18 @@ main() {
     mkdir -p "$repo/$work"
     cp "$run_dir/report.md" "$run_dir/findings.json" "$repo/$work/"
     agent_status=0
+    local fingerprint
+    fingerprint=$(git_fingerprint)
     run_agent "$work"
     take_agent_files "$work"
+    if [[ "$(git_fingerprint)" != "$fingerprint" ]]; then
+        # Something rewrote the clone's git config or hooks: trust nothing in
+        # it. run.sh clones afresh next time.
+        rm -rf "${repo:?}"
+        notify "Needs you" "the clone's git config or hooks changed during the agent run; nothing shipped ($run_dir)"
+        python3 "$here/collect.py" record --out "$run_dir" --state "$state"
+        return 1
+    fi
     # Only committed content goes any further: drop everything else the agent
     # left, ignored files and build products included, since xcodegen builds
     # every file under Sources/ whether git tracks it or not.
@@ -231,7 +265,13 @@ main() {
         test_id=$(field "$agent_outcome" test_id)
         title=$(field "$agent_outcome" title)
         notes=$(field "$agent_outcome" release_notes)
-        signatures=$(python3 -c 'import json,sys; print("\n".join(s for s in json.load(open(sys.argv[1])).get("signatures", []) if isinstance(s, str)))' "$agent_outcome")
+        # Only signatures this run actually found, and not left for a person.
+        signatures=$(python3 -c '
+import json, sys
+claimed = json.load(open(sys.argv[1])).get("signatures", [])
+real = {f["signature"] for f in json.load(open(sys.argv[2]))["findings"] if not f["needs_human"]}
+print("\n".join(s for s in claimed if isinstance(s, str) and s in real))
+' "$agent_outcome" "$run_dir/findings.json")
     else
         action=failed
         summary="agent exited $agent_status without an outcome"
