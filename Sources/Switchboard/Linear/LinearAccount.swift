@@ -105,6 +105,8 @@ final class LinearAccount {
 
     private func poll() async {
         guard let service else { return }
+        let span = Perf.begin("linearPoll")
+        defer { span.end() }
         do {
             let issues = try await service.myAssignedIssues()
             assignedIssues = issues

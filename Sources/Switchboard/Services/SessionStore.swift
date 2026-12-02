@@ -173,6 +173,8 @@ final class SessionStore {
     /// its agent conversation where possible. Kept rows stay closed.
     func restore() {
         guard let file else { return }
+        let span = Perf.begin("restore")
+        defer { span.end() }
         let state = file.load()
         collapsedGroups = state.collapsedGroups
         sessions = state.sessions
@@ -229,6 +231,8 @@ final class SessionStore {
     func refreshRepos() async {
         guard !isScanningRepos else { return }
         isScanningRepos = true
+        let span = Perf.begin("repoScan")
+        defer { span.end() }
         let home = settings.homeFolder
         repos = await Task.detached(priority: .userInitiated) { RepoScanner.scan(home: home) }.value
         isScanningRepos = false

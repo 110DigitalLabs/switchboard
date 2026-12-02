@@ -21,6 +21,8 @@ extension SessionStore {
         saveTask?.cancel()
         saveTask = nil
         guard let file else { return }
+        let span = Perf.begin("save")
+        defer { span.end() }
         do {
             let data = try persistedState.encoded()
             guard data != lastSaved else { return }

@@ -11,8 +11,16 @@ struct SwitchboardApp: App {
     private let hookServices: HookServices
     private let navigator: KeyboardNavigator
     private let voice: VoiceController
+    private let health: HealthMonitor?
 
     init() {
+        // Tests must not write health logs.
+        let health = HookServices.isRunningTests
+            ? nil : (try? HealthLog.standardDirectory()).map { HealthMonitor(directory: $0) }
+        health?.start()
+        self.health = health
+        let initSpan = Perf.begin("appInit")
+        defer { initSpan.end() }
         let settings = AppSettings()
         let hookServices = HookServices()
         // Unit tests run inside the app and must not touch the saved rows.
@@ -79,6 +87,7 @@ struct SwitchboardApp: App {
                 .background(WindowZoomer(sidebarFraction: settings.sidebarWidth.fraction) { [navigator] in
                     navigator.window = $0
                 })
+                .onAppear { [health] in health?.windowAppeared() }
                 .onChange(of: settings.terminalAppearance) { store.applyTerminalAppearance() }
                 .onChange(of: settings.importedThemes) { store.applyTerminalAppearance() }
                 .onChange(of: settings.sidebarWidth) { _, width in
