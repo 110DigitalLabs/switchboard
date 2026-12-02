@@ -172,7 +172,7 @@ def memory_findings(window, baseline):
         return [], None
     peak = max(now)
     summary = {"peak_mb": peak, "baseline_p95_mb": p95(before) if before else None}
-    grew = before and peak > MEMORY_RATIO * p95(before) and peak - p95(before) > MEMORY_MIN_MB
+    grew = len(before) >= MIN_BASELINE_SAMPLES and peak > MEMORY_RATIO * p95(before) and peak - p95(before) > MEMORY_MIN_MB
     if grew or peak > MEMORY_CEILING_MB:
         return [{
             "versions": sorted({e["version"] for e in window if e["kind"] == "memory"}),

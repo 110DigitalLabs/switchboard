@@ -10,6 +10,14 @@ final class HealthMonitor: NSObject, MXMetricManagerSubscriber, @unchecked Senda
     static let hangThreshold: Duration = .milliseconds(500)
     static let memoryInterval: TimeInterval = 10 * 60
 
+    static var isEnabledForThisBuild: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.environment["SWITCHBOARD_HEALTH_LOG"] == "1"
+        #else
+        true
+        #endif
+    }
+
     private let directory: URL
     private let log: HealthLog
     private var reportedLaunch = false
@@ -38,7 +46,9 @@ final class HealthMonitor: NSObject, MXMetricManagerSubscriber, @unchecked Senda
     // MARK: Watchdog
 
     private func watch() {
-        var lastMemory = Date.distantPast
+        // The first sample waits a full interval: at launch the footprint is
+        // tiny and would make any later sample look like a leak.
+        var lastMemory = Date()
         while true {
             let sent = SuspendingClock.now
             let answered = DispatchSemaphore(value: 0)

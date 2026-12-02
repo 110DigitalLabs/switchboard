@@ -14,8 +14,10 @@ struct SwitchboardApp: App {
     private let health: HealthMonitor?
 
     init() {
-        // Tests must not write health logs.
-        let health = HookServices.isRunningTests
+        // Tests must not write health logs, and Debug builds would skew the
+        // scheduled health check's numbers unless asked to
+        // (SWITCHBOARD_HEALTH_LOG=1).
+        let health = HookServices.isRunningTests || !HealthMonitor.isEnabledForThisBuild
             ? nil : (try? HealthLog.standardDirectory()).map { HealthMonitor(directory: $0) }
         health?.start()
         self.health = health
