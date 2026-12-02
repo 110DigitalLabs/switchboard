@@ -231,7 +231,7 @@ final class SessionStore {
     func refreshRepos() async {
         guard !isScanningRepos else { return }
         isScanningRepos = true
-        let span = Perf.begin("repoScan")
+        let span = Perf.begin("repoScan", blamesHangs: false)
         defer { span.end() }
         let home = settings.homeFolder
         repos = await Task.detached(priority: .userInitiated) { RepoScanner.scan(home: home) }.value

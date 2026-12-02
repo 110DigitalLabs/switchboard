@@ -6,8 +6,11 @@ import os
 /// MetricKit payloads aggregate it), a signpost Instruments shows under Points
 /// of Interest, and a `span` line in `HealthLog`.
 ///
-///     let span = Perf.begin("repoScan")
+///     let span = Perf.begin("restore")
 ///     defer { span.end() }
+///
+/// A span that awaits passes `blamesHangs: false`: while it is suspended the
+/// main thread runs other work, and a hang there is not the span's doing.
 enum Perf {
     static let log = MXMetricManager.makeLogHandle(category: "Perf")
 
@@ -30,10 +33,10 @@ enum Perf {
         }
     }
 
-    static func begin(_ name: StaticString) -> Span {
+    static func begin(_ name: StaticString, blamesHangs: Bool = true) -> Span {
         let id = OSSignpostID(log: log)
         mxSignpost(.begin, log: log, name: name, signpostID: id)
-        let onMain = Thread.isMainThread
+        let onMain = blamesHangs && Thread.isMainThread
         if onMain { mainSpans.withLock { $0.append("\(name)") } }
         return Span(name: name, id: id, start: .now, onMain: onMain)
     }

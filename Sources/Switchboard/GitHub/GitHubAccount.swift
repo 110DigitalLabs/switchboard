@@ -76,7 +76,7 @@ final class GitHubAccount {
     func refresh() async {
         if !isAvailable { await checkAvailability() }
         guard isAvailable, let store else { return }
-        let span = Perf.begin("githubRefresh")
+        let span = Perf.begin("githubRefresh", blamesHangs: false)
         defer { span.end(); lastRefreshed = Date() }
         do {
             for session in store.sessions where session.kind == .worktree {
