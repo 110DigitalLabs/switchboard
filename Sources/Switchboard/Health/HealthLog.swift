@@ -56,9 +56,7 @@ final class HealthLog: @unchecked Sendable {
     }
 
     static func standardDirectory() throws -> URL {
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                  appropriateFor: nil, create: true)
-        return support.appendingPathComponent("Switchboard/Health", isDirectory: true)
+        try AppSupport.directory().appendingPathComponent("Health", isDirectory: true)
     }
 
     var isEnabled: Bool { queue.sync { directory != nil } }

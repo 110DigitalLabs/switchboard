@@ -5,9 +5,7 @@ struct SessionFile: Sendable {
     let url: URL
 
     static func standard(name: String = "sessions.json") throws -> SessionFile {
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                  appropriateFor: nil, create: true)
-        return SessionFile(url: support.appendingPathComponent("Switchboard/\(name)"))
+        SessionFile(url: try AppSupport.directory().appendingPathComponent(name))
     }
 
     /// The saved state. A missing file is an empty state; a file that cannot

@@ -25,7 +25,7 @@ struct ProblemReport {
             let home = FileManager.default.homeDirectoryForCurrentUser
             return Environment(
                 healthDirectory: (try? HealthLog.standardDirectory())
-                    ?? home.appendingPathComponent("Library/Application Support/Switchboard/Health"),
+                    ?? home.appendingPathComponent("Library/Application Support/\(AppSupport.folderName)/Health"),
                 crashReportsDirectory: home.appendingPathComponent("Library/Logs/DiagnosticReports"),
                 version: HealthLog.bundleVersion,
                 system: ProcessInfo.processInfo.operatingSystemVersionString,

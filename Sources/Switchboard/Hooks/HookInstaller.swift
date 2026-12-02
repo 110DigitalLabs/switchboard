@@ -1,13 +1,11 @@
 import Foundation
 
 /// Writes the hook helper and per-agent settings into
-/// `~/Library/Application Support/Switchboard/` at every launch, so an updated
+/// Switchboard's Application Support folder (`AppSupport`) at every launch, so an updated
 /// app always refreshes them.
 enum HookInstaller {
     static func install(fileManager: FileManager = .default) throws -> HookInstallation {
-        let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                          appropriateFor: nil, create: true)
-            .appendingPathComponent("Switchboard", isDirectory: true)
+        let support = try AppSupport.directory(fileManager: fileManager)
         return try install(into: support, home: fileManager.homeDirectoryForCurrentUser,
                            environment: ProcessInfo.processInfo.environment, fileManager: fileManager)
     }
@@ -52,7 +50,8 @@ enum HookInstaller {
         let preferred = directory.appendingPathComponent("hook.sock").path
         if preferred.utf8.count < 100 { return preferred }
         return URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("switchboard-hook.sock").path
+            .appendingPathComponent(AppSupport.folderName == "Switchboard"
+                ? "switchboard-hook.sock" : "switchboard-debug-hook.sock").path
     }
 
     private static func writeJSON(_ object: [String: Any], to url: URL) throws {

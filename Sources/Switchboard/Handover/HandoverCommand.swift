@@ -71,8 +71,10 @@ enum HandoverCommand {
     }
 
     static func defaultDirectory() -> URL {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return support.appendingPathComponent("Switchboard/handovers", isDirectory: true)
+        let support = (try? AppSupport.directory()) ?? FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(AppSupport.folderName, isDirectory: true)
+        return support.appendingPathComponent("handovers", isDirectory: true)
     }
 }
 
