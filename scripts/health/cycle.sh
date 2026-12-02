@@ -1,26 +1,37 @@
 #!/usr/bin/env bash
-# One health check. The launchd job runs it through run.sh, from a clone kept
-# at origin/main; it can also be run by hand from any clean checkout.
+# One health check. The launchd job runs it through run.sh, which copies
+# scripts/health out of the clone first, so nothing the agent does to the
+# clone can change this script mid-run:
+#
+#   cycle.sh [REPO]     REPO defaults to the checkout this script sits in
 #
 # Collects findings (collect.py). With none, it records the run and stops. With
-# some, it starts Claude Code headless on prompt.md, which fixes, then either
-# releases or opens a PR, and writes outcome.json; this script records the
-# outcome and posts a notification.
+# some, it starts Claude Code headless on prompt.md. The agent can only
+# investigate, fix and commit on a local health/* branch; it cannot push,
+# release or open PRs. This script then checks the fix against fixed rules and
+# either releases it or pushes the branch as a PR, records the outcome and
+# posts a notification.
 #
 # Environment (run.sh loads it from $SWITCHBOARD_HEALTH_HOME/env):
-#   AUTO_RELEASE           "yes" to let the agent release on its own (default no)
+#   AUTO_RELEASE           "yes" to release fixes that pass the gate (default no)
 #   MIN_HOURS_BETWEEN_RELEASES  default 24
 #   AGENT_TIMEOUT_MINUTES  default 120
 #   AGENT_BUDGET_USD       optional spend cap per run
 #   plus what release.sh needs: DEVELOPER_ID_APPLICATION, TEAM_ID, NOTARY_PROFILE
 set -euo pipefail
 
-cd "$(dirname "$0")/../.."
-repo=$(pwd)
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "${1:-$here/../..}" && pwd)
 base=${SWITCHBOARD_HEALTH_HOME:-"$HOME/Library/Application Support/SwitchboardHealth"}
 state="$base/state.json"
 run_dir="$base/runs/$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -p "$run_dir"
+
+# The release gate. A fix ships on its own only if every changed path is
+# outside these, it changes at most MAX_LINES lines, it adds a test that fails
+# on origin/main and passes on the branch, and the whole suite passes.
+FORBIDDEN='^(scripts/|Casks/|\.github/|\.claude/|project\.yml$|Switchboard\.xcodeproj/(project\.xcworkspace|xcshareddata)/|Sources/Switchboard/Updates/|Sources/Switchboard/Hooks/HookInstaller|Sources/Switchboard/MCP/OAuth|.*\.entitlements$|.*Info\.plist$)'
+MAX_LINES=200
+RELEASABLE='^(crash|stuck|hang|regression|metrickit):'
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
@@ -33,109 +44,266 @@ end run
 APPLESCRIPT
 }
 
-log "run $run_dir"
-set +e
-python3 scripts/health/collect.py collect --out "$run_dir" --state "$state"
-status=$?
-set -e
-if ((status == 0)); then
-    python3 scripts/health/collect.py record --out "$run_dir" --state "$state"
-    log "healthy"
-    exit 0
-elif ((status != 3)); then
-    notify "Check failed" "collect.py exited $status; see $run_dir"
-    exit 1
-fi
+# Reads one string field of a JSON file; empty when missing.
+field() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1])).get(sys.argv[2]); print(v if isinstance(v,str) else "")' "$1" "$2"; }
 
-release_allowed=no
-if [[ "${AUTO_RELEASE:-no}" == yes ]]; then
-    release_allowed=$(python3 - "$state" "${MIN_HOURS_BETWEEN_RELEASES:-24}" <<'PY'
+xctest() { # xctest LOG [extra xcodebuild args...]
+    local out=$1
+    shift
+    (cd "$repo" && xcodegen generate -q && xcodebuild -project Switchboard.xcodeproj -scheme Switchboard \
+        -derivedDataPath build/DerivedData -skipPackagePluginValidation -skipMacroValidation test "$@") \
+        >"$out" 2>&1
+}
+
+release_allowed() {
+    [[ "${AUTO_RELEASE:-no}" == yes ]] || { echo no; return; }
+    python3 - "$state" "${MIN_HOURS_BETWEEN_RELEASES:-24}" <<'PY'
 import datetime as dt, json, sys
 try:
     last = json.load(open(sys.argv[1])).get("last_release")
 except (OSError, ValueError):
     last = None
-if not last:
-    print("yes")
-else:
-    age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(last)
-    print("yes" if age >= dt.timedelta(hours=float(sys.argv[2])) else "no")
+age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(last) if last else None
+print("yes" if age is None or age >= dt.timedelta(hours=float(sys.argv[2])) else "no")
 PY
-)
-fi
-log "findings; release allowed: $release_allowed"
+}
 
-# The agent works in build/health-run inside the clone (git ignores build/):
-# its permissions let it write only inside the clone.
-work=build/health-run
-rm -rf "$work"
-mkdir -p "$work"
-cp "$run_dir/report.md" "$run_dir/findings.json" "$work/"
+run_agent() {
+    local work=$1
+    local prompt budget=() allowed denied
+    prompt=$(sed -e "s|\$RUN_DIR|$work|g" "$here/prompt.md")
+    [[ -n "${AGENT_BUDGET_USD:-}" ]] && budget=(--max-budget-usd "$AGENT_BUDGET_USD")
+    # Read anything; write only inside the clone and not its scripts or git
+    # internals; run git only for local work, plus builds, tests and a few
+    # read-only commands. Anything else is refused, not asked about.
+    allowed=(
+        Read Glob Grep "Write(./**)" "Edit(./**)"
+        "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)"
+        "Bash(git blame:*)" "Bash(git grep:*)" "Bash(git rev-parse:*)" "Bash(git branch:*)"
+        "Bash(git checkout:*)" "Bash(git switch:*)" "Bash(git add:*)" "Bash(git commit:*)"
+        "Bash(git stash:*)" "Bash(git restore:*)"
+        "Bash(xcodegen:*)" "Bash(xcodebuild:*)"
+        "Bash(ls:*)" "Bash(cat:*)" "Bash(head:*)" "Bash(tail:*)" "Bash(grep:*)" "Bash(wc:*)"
+    )
+    denied=(
+        "Write(./scripts/**)" "Edit(./scripts/**)" "Write(./.git/**)" "Edit(./.git/**)"
+        "Write(./.claude/**)" "Edit(./.claude/**)" "Write(./Casks/**)" "Edit(./Casks/**)"
+        "Bash(git branch -D:*)" "Bash(git branch -d:*)" "Bash(git branch -m:*)" "Bash(git branch -M:*)"
+    )
 
-prompt=$(sed -e "s|\$RUN_DIR|$work|g" -e "s|\$RELEASE_ALLOWED|$release_allowed|g" scripts/health/prompt.md)
-budget=()
-[[ -n "${AGENT_BUDGET_USD:-}" ]] && budget=(--max-budget-usd "$AGENT_BUDGET_USD")
+    # Job control gives the agent its own process group, so a timeout stops
+    # it together with the builds and tests it started. It does not get the
+    # signing settings.
+    set -m
+    (cd "$repo" && exec env -u DEVELOPER_ID_APPLICATION -u TEAM_ID -u NOTARY_PROFILE \
+        claude -p "$prompt" --permission-mode dontAsk --allowedTools "${allowed[@]}" \
+        --disallowedTools "${denied[@]}" ${budget[@]+"${budget[@]}"}) \
+        >"$run_dir/claude.log" 2>&1 </dev/null &
+    local agent=$!
+    set +m
+    (
+        trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+        sleep $((${AGENT_TIMEOUT_MINUTES:-120} * 60)) &
+        nap=$!
+        wait "$nap"
+        echo "timed out" >"$run_dir/timed-out"
+        kill -TERM -- "-$agent" 2>/dev/null
+    ) &
+    local timer=$!
+    set +e
+    wait "$agent"
+    agent_status=$?
+    kill "$timer" 2>/dev/null
+    wait "$timer" 2>/dev/null
+    set -e
+}
 
-# No blanket permission bypass: the agent reads anything, writes only inside
-# the clone, and runs only the commands its job needs. Anything else is
-# refused rather than asked about, since nobody is there to answer.
-allowed=(
-    Read Glob Grep "Write(./**)" "Edit(./**)"
-    "Bash(git:*)" "Bash(xcodegen:*)" "Bash(xcodebuild:*)"
-    "Bash(gh pr create:*)" "Bash(gh pr view:*)" "Bash(gh pr list:*)"
-    "Bash(scripts/release.sh:*)" "Bash(scripts/publish.sh:*)"
-    "Bash(ls:*)" "Bash(cat:*)" "Bash(head:*)" "Bash(tail:*)" "Bash(grep:*)" "Bash(wc:*)"
-)
-denied=(
-    "Bash(git push --force:*)" "Bash(git push -f:*)" "Bash(git push --delete:*)"
-    "Bash(git tag -d:*)" "Bash(git tag --delete:*)" "Bash(git branch -D:*)"
-    "Bash(git clean:*)" "Bash(git config:*)"
-)
+# Copies back only the files the agent is asked for: regular, small, not links.
+take_agent_files() {
+    local work=$1 name
+    for name in outcome.json test.log; do
+        local file="$repo/$work/$name"
+        if [[ -f "$file" && ! -L "$file" ]] && (($(wc -c <"$file") < 5000000)); then
+            cp "$file" "$run_dir/agent-$name"
+        fi
+    done
+}
 
-set -m
-claude -p "$prompt" --permission-mode dontAsk --allowedTools "${allowed[@]}" \
-    --disallowedTools "${denied[@]}" ${budget[@]+"${budget[@]}"} \
-    >"$run_dir/claude.log" 2>&1 </dev/null &
-agent=$!
-set +m
-(
-    trap 'kill "$nap" 2>/dev/null; exit 0' TERM
-    sleep $((${AGENT_TIMEOUT_MINUTES:-120} * 60)) &
-    nap=$!
-    wait "$nap"
-    echo "timed out" >"$run_dir/timed-out"
-    kill -TERM -- "-$agent" 2>/dev/null
-) &
-timer=$!
-set +e
-wait "$agent"
-agent_status=$?
-kill "$timer" 2>/dev/null
-wait "$timer" 2>/dev/null
-set -e
+# Prints why the agent's branch may not ship on its own; prints nothing when it may.
+gate() {
+    local branch=$1 test_id=$2 signatures=$3
+    [[ "$(release_allowed)" == yes ]] || { echo "auto-release is off or ran in the last ${MIN_HOURS_BETWEEN_RELEASES:-24} h"; return; }
+    grep -Eq "$RELEASABLE" <<<"$signatures" || { echo "only crashes, hangs and regressions ship on their own"; return; }
+    [[ "$test_id" =~ ^SwitchboardTests/[A-Za-z0-9_]+/[A-Za-z0-9_]+\(\)$ ]] || { echo "no usable test_id (got '$test_id')"; return; }
+    local changed lines
+    changed=$(git -C "$repo" diff --name-only origin/main..."$branch")
+    [[ -n "$changed" ]] || { echo "the branch changes nothing"; return; }
+    if grep -Eq "$FORBIDDEN" <<<"$changed"; then
+        echo "touches protected paths: $(grep -E "$FORBIDDEN" <<<"$changed" | tr '\n' ' ')"
+        return
+    fi
+    grep -q '^Tests/' <<<"$changed" || { echo "adds no test"; return; }
+    lines=$(git -C "$repo" diff --numstat origin/main..."$branch" -- . ':!Switchboard.xcodeproj' |
+        awk '{ n += $1 + $2 } END { print n + 0 }')
+    ((lines <= MAX_LINES)) || { echo "changes $lines lines; the limit is $MAX_LINES"; return; }
 
-cp -R "$work/." "$run_dir/" 2>/dev/null || true
-outcome="$run_dir/outcome.json"
-if [[ ! -s "$outcome" ]] || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$outcome" 2>/dev/null; then
-    reason="agent exited $agent_status without an outcome"
-    [[ -f "$run_dir/timed-out" ]] && reason="agent timed out after ${AGENT_TIMEOUT_MINUTES:-120} minutes"
-    python3 - "$run_dir/findings.json" "$outcome" "$reason" <<'PY'
+    # The whole suite passes on the branch.
+    git -C "$repo" checkout -q -f "$branch"
+    git -C "$repo" clean -q -ffdx
+    if ! xctest "$run_dir/gate-suite.log"; then
+        echo "the test suite fails on the branch (gate-suite.log)"
+        return
+    fi
+    # The new test fails against origin/main's app code.
+    git -C "$repo" checkout -q origin/main -- Sources
+    local fn=${test_id##*/}
+    xctest "$run_dir/gate-before.log" "-only-testing:$test_id" || true
+    git -C "$repo" checkout -q -f "$branch"
+    if ! grep -E "${fn//[()]/.}.*(failed|recorded an issue)" "$run_dir/gate-before.log" >/dev/null; then
+        echo "$test_id does not fail on origin/main (gate-before.log)"
+        return
+    fi
+}
+
+ship() { # ship BRANCH NOTES_FILE: merge, bump the version, build, publish
+    local branch=$1 notes=$2 version build
+    git -C "$repo" checkout -q main || return 1
+    git -C "$repo" merge -q --ff-only "$branch" || return 1
+    version=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([0-9]+\.[0-9]+\.[0-9]+)"?.*/\1/p' "$repo/project.yml" | head -n 1)
+    build=$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"?([0-9]+)"?.*/\1/p' "$repo/project.yml" | head -n 1)
+    [[ -n "$version" && -n "$build" ]] || return 1
+    version="${version%.*}.$((${version##*.} + 1))"
+    sed -i '' -E -e "s/^([[:space:]]*MARKETING_VERSION:[[:space:]]*)\"?[0-9.]+\"?/\1\"$version\"/" \
+        -e "s/^([[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*)\"?[0-9]+\"?/\1\"$((build + 1))\"/" "$repo/project.yml"
+    (cd "$repo" && xcodegen generate -q &&
+        git commit -q -m "Version $version" project.yml Switchboard.xcodeproj/project.pbxproj) || return 1
+    git -C "$repo" clean -q -ffdx
+    if [[ -n "$(git -C "$repo" status --porcelain --ignored)" ]]; then
+        git -C "$repo" status --porcelain --ignored >"$run_dir/release.log"
+        return 1
+    fi
+    (cd "$repo" && scripts/release.sh) >"$run_dir/release.log" 2>&1 || return 1
+    (cd "$repo" && scripts/publish.sh "$notes") >"$run_dir/publish.log" 2>&1 || return 1
+    echo "$version"
+}
+
+open_pr() { # open_pr BRANCH TITLE BODY_FILE: prints the PR URL
+    git -C "$repo" push -q origin "refs/heads/$1:refs/heads/$1" 2>>"$run_dir/pr.log" || return 1
+    (cd "$repo" && gh pr create --head "$1" --base main --title "$2" --body-file "$3") 2>>"$run_dir/pr.log" | tail -n 1
+}
+
+main() {
+    mkdir -p "$run_dir"
+    log "run $run_dir"
+    set +e
+    python3 "$here/collect.py" collect --out "$run_dir" --state "$state"
+    local status=$?
+    set -e
+    if ((status == 0)); then
+        python3 "$here/collect.py" record --out "$run_dir" --state "$state"
+        log "healthy"
+        return 0
+    elif ((status != 3)); then
+        notify "Check failed" "collect.py exited $status; see $run_dir"
+        return 1
+    fi
+
+    # The agent works in build/health-run inside the clone (git ignores build/).
+    local work=build/health-run
+    rm -rf "${repo:?}/$work"
+    mkdir -p "$repo/$work"
+    cp "$run_dir/report.md" "$run_dir/findings.json" "$repo/$work/"
+    agent_status=0
+    run_agent "$work"
+    take_agent_files "$work"
+    # Only committed content goes any further: drop everything else the agent
+    # left, ignored files and build products included, since xcodegen builds
+    # every file under Sources/ whether git tracks it or not.
+    git -C "$repo" reset -q --hard
+    git -C "$repo" clean -q -ffdx
+
+    local agent_outcome="$run_dir/agent-outcome.json" outcome="$run_dir/outcome.json"
+    local action summary="" branch="" test_id="" title="" notes="" signatures=""
+    if [[ -s "$agent_outcome" ]] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$agent_outcome" 2>/dev/null; then
+        action=$(field "$agent_outcome" action)
+        summary=$(field "$agent_outcome" summary)
+        branch=$(field "$agent_outcome" branch)
+        test_id=$(field "$agent_outcome" test_id)
+        title=$(field "$agent_outcome" title)
+        notes=$(field "$agent_outcome" release_notes)
+        signatures=$(python3 -c 'import json,sys; print("\n".join(s for s in json.load(open(sys.argv[1])).get("signatures", []) if isinstance(s, str)))' "$agent_outcome")
+    else
+        action=failed
+        summary="agent exited $agent_status without an outcome"
+        [[ -f "$run_dir/timed-out" ]] && summary="agent timed out after ${AGENT_TIMEOUT_MINUTES:-120} minutes"
+        signatures=$(python3 -c 'import json,sys; print("\n".join(f["signature"] for f in json.load(open(sys.argv[1]))["findings"] if not f["needs_human"]))' "$run_dir/findings.json")
+    fi
+    case "$action" in ready | pr | investigated | failed) ;; *) summary="agent reported action '$action': $summary"; action=failed ;; esac
+
+    # Only a health/* branch that builds on origin/main is taken any further.
+    if [[ "$action" == ready || "$action" == pr ]]; then
+        if [[ ! "$branch" =~ ^health/[A-Za-z0-9._-]+$ ]] ||
+            ! git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null ||
+            ! git -C "$repo" merge-base --is-ancestor origin/main "$branch"; then
+            summary="agent named no usable branch ('$branch'): $summary"
+            action=failed
+        fi
+    fi
+
+    local final="$action" version="" pr_url="" reason=""
+    if [[ "$action" == ready ]]; then
+        reason=$(gate "$branch" "$test_id" "$signatures")
+        if [[ -z "$reason" ]]; then
+            local notes_file="$run_dir/notes.md"
+            printf '%s\n' "${notes:-$summary}" >"$notes_file"
+            if version=$(ship "$branch" "$notes_file"); then
+                final=released
+            else
+                final=failed
+                summary="release failed after merging $branch locally; see release.log and publish.log: $summary"
+            fi
+        else
+            log "not releasing: $reason"
+            final=pr
+        fi
+    fi
+    if [[ "$final" == pr ]]; then
+        local body="$run_dir/pr-body.md"
+        {
+            echo "$summary"
+            echo
+            if [[ -n "$reason" ]]; then echo "Not released on its own: $reason."; echo; fi
+            echo "Finding(s): $(tr '\n' ' ' <<<"$signatures")"
+            echo
+            cat "$run_dir/report.md"
+        } >"$body"
+        if pr_url=$(open_pr "$branch" "${title:-$summary}" "$body") && [[ -n "$pr_url" ]]; then
+            summary="$summary $pr_url"
+        else
+            final=failed
+            summary="could not open a PR for $branch (pr.log): $summary"
+        fi
+    fi
+
+    python3 - "$outcome" "$final" "$summary" "$version" "$pr_url" "$branch" "$signatures" <<'PY'
 import json, sys
-findings = json.load(open(sys.argv[1]))["findings"]
-json.dump({"action": "failed", "summary": sys.argv[3],
-           "signatures": [f["signature"] for f in findings if not f["needs_human"]]}, open(sys.argv[2], "w"))
+out, action, summary, version, pr, branch, sigs = sys.argv[1:]
+json.dump({"action": action, "summary": summary, "version": version, "pr_url": pr, "branch": branch,
+           "signatures": [s for s in sigs.splitlines() if s]}, open(out, "w"), indent=2)
 PY
-fi
-python3 scripts/health/collect.py record --out "$run_dir" --state "$state" --outcome "$outcome"
+    python3 "$here/collect.py" record --out "$run_dir" --state "$state" --outcome "$outcome"
 
-read -r action summary < <(python3 -c 'import json,sys; o=json.load(open(sys.argv[1])); print(o.get("action","?"), o.get("summary",""))' "$outcome")
-case "$action" in
-    released) notify "Released a fix" "$summary" ;;
-    pr) notify "Fix waiting for review" "$summary" ;;
-    investigated) notify "Looked, changed nothing" "$summary" ;;
-    *) notify "Needs you" "$summary ($run_dir)" ;;
-esac
-log "$action: $summary"
+    case "$final" in
+        released) notify "Released $version" "$summary" ;;
+        pr) notify "Fix waiting for review" "$summary" ;;
+        investigated) notify "Looked, changed nothing" "$summary" ;;
+        *) notify "Needs you" "$summary ($run_dir)" ;;
+    esac
+    log "$final: $summary"
 
-# Leave the clone where run.sh expects it, whatever the agent did.
-git -C "$repo" checkout -q main 2>/dev/null || true
+    # Leave the clone where run.sh expects it, whatever happened.
+    git -C "$repo" checkout -q -f main 2>/dev/null || true
+}
+
+# Wrapped in a function so bash has read the whole script before any of it runs.
+main

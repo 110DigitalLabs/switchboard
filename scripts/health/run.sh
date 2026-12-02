@@ -35,4 +35,7 @@ git -C "$repo" clean -q -fd -e build/ -e dist/
 # Runs older than 60 days are only clutter.
 find "$base/runs" -mindepth 1 -maxdepth 1 -type d -mtime +60 -exec rm -rf {} + 2>/dev/null || true
 
-bash "$repo/scripts/health/cycle.sh"
+# Run a copy taken before the agent can touch the clone.
+rm -rf "$base/current"
+cp -R "$repo/scripts/health" "$base/current"
+bash "$base/current/cycle.sh" "$repo"
