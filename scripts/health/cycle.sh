@@ -138,23 +138,31 @@ take_agent_files() {
     done
 }
 
-# Prints why the agent's branch may not ship on its own; prints nothing when it may.
-gate() { # gate COMMIT TEST_ID SIGNATURES
-    local commit=$1 test_id=$2 signatures=$3
-    [[ "$(release_allowed)" == yes ]] || { echo "auto-release is off or ran in the last ${MIN_HOURS_BETWEEN_RELEASES:-24} h"; return; }
-    grep -Eq "$RELEASABLE" <<<"$signatures" || { echo "only crashes, hangs and regressions ship on their own"; return; }
-    [[ "$test_id" =~ ^SwitchboardTests/[A-Za-z0-9_]+/[A-Za-z0-9_]+\(\)$ ]] || { echo "no usable test_id (got '$test_id')"; return; }
+# Prints why BASE..COMMIT in REPO breaks the path or size rule; nothing when it does not.
+check_diff() { # check_diff REPO BASE COMMIT
     local changed lines
-    changed=$(git -C "$repo" diff --no-renames --name-only origin/main..."$commit")
+    git -C "$1" merge-base --is-ancestor "$2" "$3" || { echo "the commit does not build on $2"; return; }
+    changed=$(git -C "$1" diff --no-renames --name-only "$2" "$3")
     [[ -n "$changed" ]] || { echo "the branch changes nothing"; return; }
     if grep -Eq "$FORBIDDEN" <<<"$changed"; then
         echo "touches protected paths: $(grep -E "$FORBIDDEN" <<<"$changed" | tr '\n' ' ')"
         return
     fi
     grep -q '^Tests/' <<<"$changed" || { echo "adds no test"; return; }
-    lines=$(git -C "$repo" diff --no-renames --numstat origin/main..."$commit" -- . ':!Switchboard.xcodeproj' |
+    lines=$(git -C "$1" diff --no-renames --numstat "$2" "$3" -- . ':!Switchboard.xcodeproj' |
         awk '{ n += $1 + $2 } END { print n + 0 }')
     ((lines <= MAX_LINES)) || { echo "changes $lines lines; the limit is $MAX_LINES"; return; }
+}
+
+# Prints why the agent's branch may not ship on its own; prints nothing when it may.
+gate() { # gate COMMIT TEST_ID SIGNATURES
+    local commit=$1 test_id=$2 signatures=$3
+    [[ "$(release_allowed)" == yes ]] || { echo "auto-release is off or ran in the last ${MIN_HOURS_BETWEEN_RELEASES:-24} h"; return; }
+    grep -Eq "$RELEASABLE" <<<"$signatures" || { echo "only crashes, hangs and regressions ship on their own"; return; }
+    [[ "$test_id" =~ ^SwitchboardTests/[A-Za-z0-9_]+/[A-Za-z0-9_]+\(\)$ ]] || { echo "no usable test_id (got '$test_id')"; return; }
+    local problem
+    problem=$(check_diff "$repo" "$base_commit" "$commit")
+    [[ -z "$problem" ]] || { echo "$problem"; return; }
 
     # The whole suite passes on the branch.
     git -C "$repo" checkout -q -f "$commit"
@@ -164,7 +172,7 @@ gate() { # gate COMMIT TEST_ID SIGNATURES
         return
     fi
     # The new test fails against origin/main's app code.
-    git -C "$repo" checkout -q origin/main -- Sources
+    git -C "$repo" checkout -q "$base_commit" -- Sources
     local result="$run_dir/gate-before.xcresult"
     rm -rf "$result"
     xctest "$run_dir/gate-before.log" -resultBundlePath "$result" "-only-testing:$test_id" || true
@@ -209,6 +217,13 @@ fresh_clone() { # fresh_clone DIR COMMIT
 ship() { # ship COMMIT NOTES_FILE: merge, bump the version, build, publish
     local commit=$1 notes=$2 dir="$run_dir/ship" version build
     fresh_clone "$dir" "$commit" || return 1
+    # Checked again where the objects came from GitHub and the commit by hash.
+    [[ "$(trusted git -C "$dir" rev-parse "origin/main^{commit}")" == "$base_commit" ]] || {
+        echo "origin/main moved since the run began" >"$run_dir/release.log"; return 1; }
+    local problem
+    problem=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 check_diff "$dir" "$base_commit" "$commit")
+    [[ -z "$problem" ]] || { echo "fresh clone disagrees with the gate: $problem" >"$run_dir/release.log"; return 1; }
+    tap_matches_remote || { echo "the Homebrew tap checkout differs from its remote" >"$run_dir/release.log"; return 1; }
     trusted git -C "$dir" merge -q --ff-only "$commit" || return 1
     version=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([0-9]+\.[0-9]+\.[0-9]+)"?.*/\1/p' "$dir/project.yml" | head -n 1)
     build=$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"?([0-9]+)"?.*/\1/p' "$dir/project.yml" | head -n 1)
@@ -221,6 +236,16 @@ ship() { # ship COMMIT NOTES_FILE: merge, bump the version, build, publish
     (cd "$dir" && trusted scripts/release.sh) >"$run_dir/release.log" 2>&1 || return 1
     (cd "$dir" && trusted scripts/publish.sh "$notes") >"$run_dir/publish.log" 2>&1 || return 1
     echo "$version"
+}
+
+# publish.sh commits into the local Homebrew tap checkout; anything there that
+# is not on its remote (a local commit, an edit) must not ride along.
+tap_matches_remote() {
+    local tap
+    tap=$(brew --repo 110digitallabs/tap 2>/dev/null) && [[ -d "$tap/.git" ]] || return 1
+    trusted git -C "$tap" fetch -q origin || return 1
+    [[ -z "$(trusted git -C "$tap" status --porcelain --ignored)" ]] &&
+        [[ "$(trusted git -C "$tap" rev-parse HEAD)" == "$(trusted git -C "$tap" rev-parse "@{upstream}")" ]]
 }
 
 open_pr() { # open_pr BRANCH COMMIT TITLE BODY_FILE: prints the PR URL
@@ -256,7 +281,9 @@ main() {
     # included.
     local actionable
     actionable=$(python3 -c 'import json,sys; print("\n".join(f["signature"] for f in json.load(open(sys.argv[1]))["findings"] if not f["needs_human"]))' "$run_dir/findings.json")
-    # Taken before the agent runs; see trusted().
+    # Taken before the agent runs; see trusted(). base is origin/main as
+    # run.sh fetched it (base_commit): the local ref could be moved later.
+    base_commit=$(git -C "$repo" rev-parse "origin/main^{commit}")
     origin_url=$(git -C "$repo" remote get-url origin)
     git_name=$(git -C "$repo" config user.name || echo "Switchboard health")
     git_email=$(git -C "$repo" config user.email || echo "health@localhost")
@@ -307,7 +334,7 @@ print("\n".join(s for s in claimed if isinstance(s, str) and s in real))
     if [[ "$action" == ready || "$action" == pr ]]; then
         if [[ ! "$branch" =~ ^health/[A-Za-z0-9._-]+$ ]] ||
             ! git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null ||
-            ! git -C "$repo" merge-base --is-ancestor origin/main "$branch"; then
+            ! git -C "$repo" merge-base --is-ancestor "$base_commit" "$branch"; then
             summary="agent named no usable branch ('$branch'): $summary"
             action=failed
         else
