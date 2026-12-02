@@ -139,25 +139,25 @@ take_agent_files() {
 }
 
 # Prints why the agent's branch may not ship on its own; prints nothing when it may.
-gate() {
-    local branch=$1 test_id=$2 signatures=$3
+gate() { # gate COMMIT TEST_ID SIGNATURES
+    local commit=$1 test_id=$2 signatures=$3
     [[ "$(release_allowed)" == yes ]] || { echo "auto-release is off or ran in the last ${MIN_HOURS_BETWEEN_RELEASES:-24} h"; return; }
     grep -Eq "$RELEASABLE" <<<"$signatures" || { echo "only crashes, hangs and regressions ship on their own"; return; }
     [[ "$test_id" =~ ^SwitchboardTests/[A-Za-z0-9_]+/[A-Za-z0-9_]+\(\)$ ]] || { echo "no usable test_id (got '$test_id')"; return; }
     local changed lines
-    changed=$(git -C "$repo" diff --no-renames --name-only origin/main..."$branch")
+    changed=$(git -C "$repo" diff --no-renames --name-only origin/main..."$commit")
     [[ -n "$changed" ]] || { echo "the branch changes nothing"; return; }
     if grep -Eq "$FORBIDDEN" <<<"$changed"; then
         echo "touches protected paths: $(grep -E "$FORBIDDEN" <<<"$changed" | tr '\n' ' ')"
         return
     fi
     grep -q '^Tests/' <<<"$changed" || { echo "adds no test"; return; }
-    lines=$(git -C "$repo" diff --no-renames --numstat origin/main..."$branch" -- . ':!Switchboard.xcodeproj' |
+    lines=$(git -C "$repo" diff --no-renames --numstat origin/main..."$commit" -- . ':!Switchboard.xcodeproj' |
         awk '{ n += $1 + $2 } END { print n + 0 }')
     ((lines <= MAX_LINES)) || { echo "changes $lines lines; the limit is $MAX_LINES"; return; }
 
     # The whole suite passes on the branch.
-    git -C "$repo" checkout -q -f "$branch"
+    git -C "$repo" checkout -q -f "$commit"
     git -C "$repo" clean -q -ffdx
     if ! xctest "$run_dir/gate-suite.log"; then
         echo "the test suite fails on the branch (gate-suite.log)"
@@ -168,7 +168,7 @@ gate() {
     local result="$run_dir/gate-before.xcresult"
     rm -rf "$result"
     xctest "$run_dir/gate-before.log" -resultBundlePath "$result" "-only-testing:$test_id" || true
-    git -C "$repo" checkout -q -f "$branch"
+    git -C "$repo" checkout -q -f "$commit"
     # The result bundle, not the log, must show the test ran and failed; a
     # build that fails runs no test and does not count.
     if ! xcrun xcresulttool get test-results tests --path "$result" --compact 2>/dev/null |
@@ -189,31 +189,45 @@ sys.exit(0 if found and all(n.get("result") == "Failed" for n in found) else 1)
     fi
 }
 
-ship() { # ship BRANCH NOTES_FILE: merge, bump the version, build, publish
-    local branch=$1 notes=$2 version build
-    git -C "$repo" checkout -q main || return 1
-    git -C "$repo" merge -q --ff-only "$branch" || return 1
-    version=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([0-9]+\.[0-9]+\.[0-9]+)"?.*/\1/p' "$repo/project.yml" | head -n 1)
-    build=$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"?([0-9]+)"?.*/\1/p' "$repo/project.yml" | head -n 1)
+# Every step that pushes, signs or publishes runs in a fresh clone of origin,
+# with the gated commit fetched in by hash, and without global or system git
+# config: the gate ran the agent's tests again, and that code could have
+# changed the working clone or ~/.gitconfig after the fingerprint check.
+trusted() {
+    env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+        GIT_AUTHOR_NAME="$git_name" GIT_AUTHOR_EMAIL="$git_email" \
+        GIT_COMMITTER_NAME="$git_name" GIT_COMMITTER_EMAIL="$git_email" "$@"
+}
+
+fresh_clone() { # fresh_clone DIR COMMIT
+    rm -rf "$1"
+    trusted git clone -q "$origin_url" "$1" &&
+        trusted git -C "$1" fetch -q "$repo" "$2" &&
+        [[ "$(trusted git -C "$1" rev-parse "$2^{commit}")" == "$2" ]]
+}
+
+ship() { # ship COMMIT NOTES_FILE: merge, bump the version, build, publish
+    local commit=$1 notes=$2 dir="$run_dir/ship" version build
+    fresh_clone "$dir" "$commit" || return 1
+    trusted git -C "$dir" merge -q --ff-only "$commit" || return 1
+    version=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([0-9]+\.[0-9]+\.[0-9]+)"?.*/\1/p' "$dir/project.yml" | head -n 1)
+    build=$(sed -nE 's/^[[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*"?([0-9]+)"?.*/\1/p' "$dir/project.yml" | head -n 1)
     [[ -n "$version" && -n "$build" ]] || return 1
     version="${version%.*}.$((${version##*.} + 1))"
     sed -i '' -E -e "s/^([[:space:]]*MARKETING_VERSION:[[:space:]]*)\"?[0-9.]+\"?/\1\"$version\"/" \
-        -e "s/^([[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*)\"?[0-9]+\"?/\1\"$((build + 1))\"/" "$repo/project.yml"
-    (cd "$repo" && xcodegen generate -q &&
-        git commit -q -m "Version $version" project.yml Switchboard.xcodeproj/project.pbxproj) || return 1
-    git -C "$repo" clean -q -ffdx
-    if [[ -n "$(git -C "$repo" status --porcelain --ignored)" ]]; then
-        git -C "$repo" status --porcelain --ignored >"$run_dir/release.log"
-        return 1
-    fi
-    (cd "$repo" && scripts/release.sh) >"$run_dir/release.log" 2>&1 || return 1
-    (cd "$repo" && scripts/publish.sh "$notes") >"$run_dir/publish.log" 2>&1 || return 1
+        -e "s/^([[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*)\"?[0-9]+\"?/\1\"$((build + 1))\"/" "$dir/project.yml"
+    (cd "$dir" && xcodegen generate -q &&
+        trusted git commit -q -m "Version $version" project.yml Switchboard.xcodeproj/project.pbxproj) || return 1
+    (cd "$dir" && trusted scripts/release.sh) >"$run_dir/release.log" 2>&1 || return 1
+    (cd "$dir" && trusted scripts/publish.sh "$notes") >"$run_dir/publish.log" 2>&1 || return 1
     echo "$version"
 }
 
-open_pr() { # open_pr BRANCH TITLE BODY_FILE: prints the PR URL
-    git -C "$repo" push -q origin "refs/heads/$1:refs/heads/$1" 2>>"$run_dir/pr.log" || return 1
-    (cd "$repo" && gh pr create --head "$1" --base main --title "$2" --body-file "$3") 2>>"$run_dir/pr.log" | tail -n 1
+open_pr() { # open_pr BRANCH COMMIT TITLE BODY_FILE: prints the PR URL
+    local dir="$run_dir/pr"
+    fresh_clone "$dir" "$2" 2>>"$run_dir/pr.log" || return 1
+    trusted git -C "$dir" push -q origin "$2:refs/heads/$1" 2>>"$run_dir/pr.log" || return 1
+    (cd "$dir" && trusted gh pr create --head "$1" --base main --title "$3" --body-file "$4") 2>>"$run_dir/pr.log" | tail -n 1
 }
 
 main() {
@@ -237,6 +251,15 @@ main() {
     rm -rf "${repo:?}/$work"
     mkdir -p "$repo/$work"
     cp "$run_dir/report.md" "$run_dir/findings.json" "$repo/$work/"
+    # What this run found, held in memory before the agent starts: code the
+    # agent writes runs as this user and could rewrite any file, findings.json
+    # included.
+    local actionable
+    actionable=$(python3 -c 'import json,sys; print("\n".join(f["signature"] for f in json.load(open(sys.argv[1]))["findings"] if not f["needs_human"]))' "$run_dir/findings.json")
+    # Taken before the agent runs; see trusted().
+    origin_url=$(git -C "$repo" remote get-url origin)
+    git_name=$(git -C "$repo" config user.name || echo "Switchboard health")
+    git_email=$(git -C "$repo" config user.email || echo "health@localhost")
     agent_status=0
     local fingerprint
     fingerprint=$(git_fingerprint)
@@ -257,7 +280,7 @@ main() {
     git -C "$repo" clean -q -ffdx
 
     local agent_outcome="$run_dir/agent-outcome.json" outcome="$run_dir/outcome.json"
-    local action summary="" branch="" test_id="" title="" notes="" signatures=""
+    local action summary="" branch="" commit="" test_id="" title="" notes="" signatures=""
     if [[ -s "$agent_outcome" ]] && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$agent_outcome" 2>/dev/null; then
         action=$(field "$agent_outcome" action)
         summary=$(field "$agent_outcome" summary)
@@ -269,14 +292,14 @@ main() {
         signatures=$(python3 -c '
 import json, sys
 claimed = json.load(open(sys.argv[1])).get("signatures", [])
-real = {f["signature"] for f in json.load(open(sys.argv[2]))["findings"] if not f["needs_human"]}
+real = set(sys.argv[2].splitlines())
 print("\n".join(s for s in claimed if isinstance(s, str) and s in real))
-' "$agent_outcome" "$run_dir/findings.json")
+' "$agent_outcome" "$actionable")
     else
         action=failed
         summary="agent exited $agent_status without an outcome"
         [[ -f "$run_dir/timed-out" ]] && summary="agent timed out after ${AGENT_TIMEOUT_MINUTES:-120} minutes"
-        signatures=$(python3 -c 'import json,sys; print("\n".join(f["signature"] for f in json.load(open(sys.argv[1]))["findings"] if not f["needs_human"]))' "$run_dir/findings.json")
+        signatures=$actionable
     fi
     case "$action" in ready | pr | investigated | failed) ;; *) summary="agent reported action '$action': $summary"; action=failed ;; esac
 
@@ -287,20 +310,22 @@ print("\n".join(s for s in claimed if isinstance(s, str) and s in real))
             ! git -C "$repo" merge-base --is-ancestor origin/main "$branch"; then
             summary="agent named no usable branch ('$branch'): $summary"
             action=failed
+        else
+            commit=$(git -C "$repo" rev-parse "refs/heads/$branch^{commit}")
         fi
     fi
 
     local final="$action" version="" pr_url="" reason=""
     if [[ "$action" == ready ]]; then
-        reason=$(gate "$branch" "$test_id" "$signatures")
+        reason=$(gate "$commit" "$test_id" "$signatures")
         if [[ -z "$reason" ]]; then
             local notes_file="$run_dir/notes.md"
             printf '%s\n' "${notes:-$summary}" >"$notes_file"
-            if version=$(ship "$branch" "$notes_file"); then
+            if version=$(ship "$commit" "$notes_file"); then
                 final=released
             else
                 final=failed
-                summary="release failed after merging $branch locally; see release.log and publish.log: $summary"
+                summary="release of $branch failed; see release.log and publish.log: $summary"
             fi
         else
             log "not releasing: $reason"
@@ -317,7 +342,7 @@ print("\n".join(s for s in claimed if isinstance(s, str) and s in real))
             echo
             cat "$run_dir/report.md"
         } >"$body"
-        if pr_url=$(open_pr "$branch" "${title:-$summary}" "$body") && [[ -n "$pr_url" ]]; then
+        if pr_url=$(open_pr "$branch" "$commit" "${title:-$summary}" "$body") && [[ -n "$pr_url" ]]; then
             summary="$summary $pr_url"
         else
             final=failed
