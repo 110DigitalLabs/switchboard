@@ -20,8 +20,10 @@ struct SessionLaunch: Equatable, Sendable {
     /// With a known conversation, resume it where the agent last ran (the
     /// worktree for worktree sessions). If that directory or the agent's
     /// record of the conversation is gone, or there is no conversation yet,
-    /// start the agent fresh in the row's folder. If even the folder is gone,
-    /// open a plain shell in the home directory.
+    /// start the agent fresh in the row's worktree if it is still there, else
+    /// in the row's folder, never with the agent's worktree flag: that would
+    /// make a new worktree on every relaunch. If even the folder is gone, open
+    /// a plain shell in the home directory.
     static func reopen(_ session: Session, hooks: HookInstallation?,
                        home: String = NSHomeDirectory(),
                        directoryExists: (String) -> Bool = SessionLaunch.directoryExists,
@@ -34,10 +36,11 @@ struct SessionLaunch: Equatable, Sendable {
                                      command: session.agent.resumeCommand(conversationID: id, hooks: hooks))
             }
         }
-        guard directoryExists(session.folderPath) else {
-            return SessionLaunch(directory: home, command: nil)
-        }
-        return fresh(session, hooks: hooks)
+        let directory = [session.workingDirectory, session.folderPath]
+            .compactMap { $0 }
+            .first(where: directoryExists)
+        guard let directory else { return SessionLaunch(directory: home, command: nil) }
+        return SessionLaunch(directory: directory, command: session.agent.launchCommand(for: .folder, hooks: hooks))
     }
 
     static func directoryExists(_ path: String) -> Bool {

@@ -57,23 +57,31 @@ struct SessionLaunchTests {
         #expect(launch == SessionLaunch(directory: "/repo", command: "claude --resume c1"))
     }
 
-    @Test func deletedConversationStartsFreshInsteadOfFailingToResume() {
+    // A relaunch must never make a worktree: `-w` here added a new worktree
+    // for every such row on every restart.
+    @Test func deletedConversationStartsFreshInItsWorktreeWithoutMakingAnother() {
         let session = worktreeSession(conversation: "c1", workingDirectory: "/repo/.claude/worktrees/x")
         let launch = SessionLaunch.reopen(session, hooks: nil, directoryExists: { _ in true },
                                           conversationExists: { _, _ in false })
-        #expect(launch == SessionLaunch(directory: "/repo", command: "claude -w"))
+        #expect(launch == SessionLaunch(directory: "/repo/.claude/worktrees/x", command: "claude"))
     }
 
     @Test func missingWorktreeFallsBackToFreshAgentInRepo() {
         let session = worktreeSession(conversation: "c1", workingDirectory: "/repo/.claude/worktrees/gone")
         let launch = SessionLaunch.reopen(session, hooks: nil, directoryExists: { $0 == "/repo" })
-        #expect(launch == SessionLaunch(directory: "/repo", command: "claude -w"))
+        #expect(launch == SessionLaunch(directory: "/repo", command: "claude"))
     }
 
-    @Test func noConversationStartsFreshInFolder() {
+    @Test func noConversationStartsFreshInItsWorktree() {
         let session = worktreeSession(conversation: nil, workingDirectory: "/repo/.claude/worktrees/x")
         let launch = SessionLaunch.reopen(session, hooks: nil, directoryExists: { _ in true })
-        #expect(launch == SessionLaunch(directory: "/repo", command: "claude -w"))
+        #expect(launch == SessionLaunch(directory: "/repo/.claude/worktrees/x", command: "claude"))
+    }
+
+    @Test func noConversationAndNoWorktreeStartsFreshInRepo() {
+        let session = worktreeSession(conversation: nil, workingDirectory: nil)
+        let launch = SessionLaunch.reopen(session, hooks: nil, directoryExists: { _ in true })
+        #expect(launch == SessionLaunch(directory: "/repo", command: "claude"))
     }
 
     @Test func missingFolderOpensBareShellAtHome() {
