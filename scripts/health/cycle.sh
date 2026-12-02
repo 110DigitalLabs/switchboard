@@ -65,14 +65,36 @@ PY
 fi
 log "findings; release allowed: $release_allowed"
 
-prompt=$(sed -e "s|\$RUN_DIR|$run_dir|g" -e "s|\$RELEASE_ALLOWED|$release_allowed|g" scripts/health/prompt.md)
+# The agent works in build/health-run inside the clone (git ignores build/):
+# its permissions let it write only inside the clone.
+work=build/health-run
+rm -rf "$work"
+mkdir -p "$work"
+cp "$run_dir/report.md" "$run_dir/findings.json" "$work/"
+
+prompt=$(sed -e "s|\$RUN_DIR|$work|g" -e "s|\$RELEASE_ALLOWED|$release_allowed|g" scripts/health/prompt.md)
 budget=()
 [[ -n "${AGENT_BUDGET_USD:-}" ]] && budget=(--max-budget-usd "$AGENT_BUDGET_USD")
 
-# Job control puts the agent in its own process group, so a timeout can stop
-# it together with the builds and tests it started.
+# No blanket permission bypass: the agent reads anything, writes only inside
+# the clone, and runs only the commands its job needs. Anything else is
+# refused rather than asked about, since nobody is there to answer.
+allowed=(
+    Read Glob Grep "Write(./**)" "Edit(./**)"
+    "Bash(git:*)" "Bash(xcodegen:*)" "Bash(xcodebuild:*)"
+    "Bash(gh pr create:*)" "Bash(gh pr view:*)" "Bash(gh pr list:*)"
+    "Bash(scripts/release.sh:*)" "Bash(scripts/publish.sh:*)"
+    "Bash(ls:*)" "Bash(cat:*)" "Bash(head:*)" "Bash(tail:*)" "Bash(grep:*)" "Bash(wc:*)"
+)
+denied=(
+    "Bash(git push --force:*)" "Bash(git push -f:*)" "Bash(git push --delete:*)"
+    "Bash(git tag -d:*)" "Bash(git tag --delete:*)" "Bash(git branch -D:*)"
+    "Bash(git clean:*)" "Bash(git config:*)"
+)
+
 set -m
-claude -p "$prompt" --dangerously-skip-permissions --add-dir "$run_dir" ${budget[@]+"${budget[@]}"} \
+claude -p "$prompt" --permission-mode dontAsk --allowedTools "${allowed[@]}" \
+    --disallowedTools "${denied[@]}" ${budget[@]+"${budget[@]}"} \
     >"$run_dir/claude.log" 2>&1 </dev/null &
 agent=$!
 set +m
@@ -92,6 +114,7 @@ kill "$timer" 2>/dev/null
 wait "$timer" 2>/dev/null
 set -e
 
+cp -R "$work/." "$run_dir/" 2>/dev/null || true
 outcome="$run_dir/outcome.json"
 if [[ ! -s "$outcome" ]] || ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$outcome" 2>/dev/null; then
     reason="agent exited $agent_status without an outcome"
