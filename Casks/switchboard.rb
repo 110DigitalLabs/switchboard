@@ -1,6 +1,6 @@
 cask "switchboard" do
-  version "0.1.5"
-  sha256 "8aa659a6036facb22bebf7360d90f7316e38f179b23c04d23f3d7631994c4020"
+  version "0.1.6"
+  sha256 "0c5091d8dc0e61e05f01cc66dd0e65f693fdf35194b10fe0ed8dad38182ea627"
 
   url "https://github.com/110DigitalLabs/switchboard/releases/download/v#{version}/Switchboard-#{version}.zip"
   name "Switchboard"
