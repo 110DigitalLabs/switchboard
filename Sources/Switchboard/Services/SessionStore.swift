@@ -29,6 +29,8 @@ final class SessionStore {
     var closeRequestID: UUID?
     /// The row whose "Change Ticket…" dialog is open.
     var ticketEditRequestID: UUID?
+    /// Rows whose terminal drawer is open (live only; see `+Drawer`).
+    var drawerIDs: Set<UUID> = []
 
     /// Claude Code and Codex conversations running in other terminals,
     /// newest first; refreshed by `startWatchingElsewhere()`.
@@ -202,6 +204,7 @@ final class SessionStore {
 
     func close(_ id: UUID) {
         terminals.remove(id)
+        drawerIDs.remove(id)
         sessions.removeAll { $0.id == id }
         if selectedID == id { selectedID = sessions.last(where: { !$0.isKept })?.id }
     }

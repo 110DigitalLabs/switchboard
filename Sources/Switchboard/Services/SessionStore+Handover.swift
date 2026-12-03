@@ -56,6 +56,7 @@ extension SessionStore {
     func swapRow(_ replacement: Session, options: AgentLaunchOptions, startTerminal: Bool = true) {
         guard sessions.contains(where: { $0.id == replacement.id }) else { return }
         terminals.remove(replacement.id)
+        drawerIDs.remove(replacement.id)
         update(replacement)
         guard startTerminal else { return }
         openTerminal(for: replacement, launch: .fresh(replacement, hooks: terminals.hooks, options: options))

@@ -45,6 +45,7 @@ Requires macOS 14 (Sonoma) or later, plus at least one agent CLI on your `PATH`:
 | ⌘N | New session |
 | ⌘1 – ⌘9 | Jump to the session at that position |
 | ⌘↑ / ⌘↓ | Previous / next session |
+| ⌘J | Open or close a plain terminal beside the session, in its folder. Closing it ends the shell |
 
 ## How status works
 

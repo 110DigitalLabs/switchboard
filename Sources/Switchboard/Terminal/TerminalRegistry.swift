@@ -5,6 +5,8 @@ import Foundation
 @MainActor
 final class TerminalRegistry {
     private var terminals: [UUID: SessionTerminal] = [:]
+    /// Each session's optional plain shell in the right-hand drawer.
+    private var drawers: [UUID: SessionTerminal] = [:]
     let hooks: HookInstallation?
     private(set) var appearance = TerminalAppearance()
     private(set) var theme = TerminalTheme.system
@@ -18,6 +20,7 @@ final class TerminalRegistry {
         self.appearance = appearance
         self.theme = theme
         for terminal in terminals.values { appearance.apply(theme, to: terminal.view) }
+        for terminal in drawers.values { appearance.apply(theme, to: terminal.view) }
     }
 
     func terminal(for id: UUID) -> SessionTerminal? { terminals[id] }
@@ -29,8 +32,30 @@ final class TerminalRegistry {
         return terminal
     }
 
+    /// Ending a session's terminal ends its drawer too.
     func remove(_ id: UUID) {
+        removeDrawer(for: id)
         guard let terminal = terminals.removeValue(forKey: id) else { return }
+        Self.end(terminal)
+    }
+
+    func drawer(for id: UUID) -> SessionTerminal? { drawers[id] }
+
+    /// A bare login shell, with no hooks and a row ID of its own.
+    func makeDrawer(for session: Session) -> SessionTerminal {
+        removeDrawer(for: session.id)
+        let terminal = SessionTerminal(session: session, hooks: nil, rowID: UUID())
+        appearance.apply(theme, to: terminal.view)
+        drawers[session.id] = terminal
+        return terminal
+    }
+
+    func removeDrawer(for id: UUID) {
+        guard let terminal = drawers.removeValue(forKey: id) else { return }
+        Self.end(terminal)
+    }
+
+    private static func end(_ terminal: SessionTerminal) {
         terminal.onExit = nil
         terminal.terminate()
         terminal.view.removeFromSuperview()

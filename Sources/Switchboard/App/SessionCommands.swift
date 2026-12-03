@@ -25,6 +25,9 @@ struct SessionCommands: Commands {
             // terminal sees it; this item makes it discoverable.
             Button("Speak to Session") { voice.toggle() }
                 .keyboardShortcut(.space, modifiers: [.command, .shift])
+            Button("Toggle Terminal Drawer") { store.toggleDrawer() }
+                .keyboardShortcut("j", modifiers: .command)
+                .disabled(store.selectedID == nil)
             Divider()
         }
     }

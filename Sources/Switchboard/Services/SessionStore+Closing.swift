@@ -28,6 +28,7 @@ extension SessionStore {
     func closeKeepingFolder(_ id: UUID, now: Date = Date()) {
         guard var session = sessions.first(where: { $0.id == id }) else { return }
         terminals.remove(id)
+        drawerIDs.remove(id)
         session.closedAt = now
         session.activity = RowActivity()
         session.hasBadge = false

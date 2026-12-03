@@ -6,6 +6,7 @@ import SwiftUI
 struct SessionStatusBar: View {
     let session: Session
 
+    @Environment(SessionStore.self) private var store
     @State private var checkout: Checkout?
 
     private var path: String { session.workingDirectory ?? session.folderPath }
@@ -28,6 +29,13 @@ struct SessionStatusBar: View {
             }
             Spacer(minLength: 4)
             PRIconsView(urls: session.prURLs)
+            Button {
+                store.toggleDrawer()
+            } label: {
+                Image(systemName: "sidebar.right")
+            }
+            .buttonStyle(.borderless)
+            .help(store.isDrawerOpen(session.id) ? "Close the terminal drawer (⌘J)" : "Open a terminal in this folder (⌘J)")
         }
         .font(.caption)
         .foregroundStyle(.secondary)

@@ -16,8 +16,10 @@ final class SessionTerminal: NSObject, LocalProcessTerminalViewDelegate {
     /// Whether the agent's SessionStart hook will say when its input is up.
     private let agentReportsStart: Bool
 
-    init(session: Session, hooks: HookInstallation?) {
-        rowID = session.id
+    /// `rowID` defaults to the session's; a drawer shell passes its own so
+    /// nothing it runs reports as the session's agent.
+    init(session: Session, hooks: HookInstallation?, rowID: UUID? = nil) {
+        self.rowID = rowID ?? session.id
         extraEnvironment = hooks?.environment(for: session.agent) ?? [:]
         agentReportsStart = hooks != nil && session.agent.reportsSessionStartReliably
         view = FocusingTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
