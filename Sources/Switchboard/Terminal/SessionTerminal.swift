@@ -69,13 +69,25 @@ final class SessionTerminal: NSObject, LocalProcessTerminalViewDelegate {
         }
     }
 
-    /// Hangs up the shell the way closing a terminal window does; interactive
-    /// shells ignore SIGTERM.
+    /// Hangs up the shell and its foreground job the way closing a terminal
+    /// window does, escalating until both are gone (see `ProcessReaper`).
     func terminate() {
         pendingCommand = nil
         pendingDraft = nil
-        guard isRunning, let pid = view.process?.shellPid, pid > 0 else { return }
-        kill(pid, SIGHUP)
+        guard let (shell, group) = runningProcesses else { return }
+        ProcessReaper.hangUp(shell: shell, foregroundGroup: group)
+    }
+
+    /// For app quit: signals at once, since nothing runs afterwards.
+    func endNow() {
+        guard let (shell, group) = runningProcesses else { return }
+        ProcessReaper.endNow(shell: shell, foregroundGroup: group)
+    }
+
+    private var runningProcesses: (shell: pid_t, group: pid_t)? {
+        guard isRunning, let process = view.process, process.shellPid > 0 else { return nil }
+        let fd = process.childfd
+        return (process.shellPid, fd >= 0 ? tcgetpgrp(fd) : -1)
     }
 
     private func shellProducedOutput() {

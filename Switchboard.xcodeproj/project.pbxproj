@@ -27,6 +27,7 @@
 		1A20BAA6D7A933C8CE621E30 /* TerminalRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD26373A7ADBDA9325A80C13 /* TerminalRegistry.swift */; };
 		1AA2F3E8CCABF6CE249F4FF6 /* KeyboardNavigator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26A7CC0E8C60E0317EBD0F80 /* KeyboardNavigator.swift */; };
 		1BD6B4C11631559E53FDF3EA /* TicketTagging.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331A79AF23A156D459B16A2A /* TicketTagging.swift */; };
+		1D2106E9493780C10BF9572C /* ProcessReaper.swift in Sources */ = {isa = PBXBuildFile; fileRef = E98FA76B962B7B06DD9AFD99 /* ProcessReaper.swift */; };
 		1D80FA14FFBBD4C93E4A957D /* GitInfoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 728A5A09FD2404F0A0AE985C /* GitInfoTests.swift */; };
 		1F7303B94B4271549AC9FD55 /* MCPResponseParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ECE1C0346F300F0A66C5483 /* MCPResponseParser.swift */; };
 		1FBB87103F64ACAD8C4B8518 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2121ED24081DB2E1179F2F3E /* AppSettings.swift */; };
@@ -113,6 +114,7 @@
 		841DBF3984B5836305E1074A /* MCPTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4709FBAB15DF3B8D7BFC9389 /* MCPTool.swift */; };
 		84D71D760939BD8BF8BAB0D3 /* SessionListFonts.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9B516E801177D096E670292 /* SessionListFonts.swift */; };
 		86417EA4E212A99936E7C01C /* IssueRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52D70731960F9E18663F2751 /* IssueRowView.swift */; };
+		86CBBA524ACA59B05133A689 /* ProcessReaperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A487C108FA24AD6E34398007 /* ProcessReaperTests.swift */; };
 		87191AD36322623793A3BDF0 /* RepoDropdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A66624D17BE11352046A00B /* RepoDropdown.swift */; };
 		878C16CE33EB147737F98E6F /* VoiceCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = B49AB4C8A3A78F30F6B9F562 /* VoiceCommand.swift */; };
 		87BBC78EB9B11DE5ADD34B60 /* ProblemReport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84770D620635F18045FDA411 /* ProblemReport.swift */; };
@@ -349,6 +351,7 @@
 		A1471168BACB92BAD993D18E /* Agent+Resume.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Agent+Resume.swift"; sourceTree = "<group>"; };
 		A2130FD7A6F3F2DAA9343D4F /* HookSocketServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HookSocketServer.swift; sourceTree = "<group>"; };
 		A312E608C6A096A518745553 /* Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Session.swift; sourceTree = "<group>"; };
+		A487C108FA24AD6E34398007 /* ProcessReaperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessReaperTests.swift; sourceTree = "<group>"; };
 		A4983C2F8897D0A3EC1BA0C0 /* SessionListControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionListControls.swift; sourceTree = "<group>"; };
 		A550DE355AD05AFC9A44B5C1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A654E2304A68AC386ECA6852 /* ClaudeTranscript.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeTranscript.swift; sourceTree = "<group>"; };
@@ -405,6 +408,7 @@
 		E0879B53874B89F94D92105C /* ANSITextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ANSITextTests.swift; sourceTree = "<group>"; };
 		E606E17030B9E118205CA9F0 /* PKCE.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PKCE.swift; sourceTree = "<group>"; };
 		E61987DBB567E4247866A377 /* SearchInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchInputTests.swift; sourceTree = "<group>"; };
+		E98FA76B962B7B06DD9AFD99 /* ProcessReaper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessReaper.swift; sourceTree = "<group>"; };
 		E9A05B742EBA0F6F81CA06BC /* HealthMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthMonitor.swift; sourceTree = "<group>"; };
 		E9BED7168F4AF66CE9650EC6 /* LinearConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinearConnection.swift; sourceTree = "<group>"; };
 		EBF59FDEECA501D0832FE033 /* SessionListLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionListLayout.swift; sourceTree = "<group>"; };
@@ -548,6 +552,7 @@
 			children = (
 				B21371939458474BEAE8E9D0 /* ANSIText.swift */,
 				1F1D2A0C35F7F7A9A25EC06A /* ForegroundProcess.swift */,
+				E98FA76B962B7B06DD9AFD99 /* ProcessReaper.swift */,
 				2565C73FE3CB5D63BA7E8B3F /* SessionTerminal.swift */,
 				1C31AADF1881259CD2F3C9E5 /* ShellEnvironment.swift */,
 				19E98DC5C1D99C0E95B9CC69 /* TerminalAppearance.swift */,
@@ -762,6 +767,7 @@
 				98B56B5EF25DD3E93471741E /* PerfBudgetTests.swift */,
 				CE074DD83D79DFF98A400269 /* PersistenceTests.swift */,
 				A13E76BDC864505BB9F798CC /* ProblemReportTests.swift */,
+				A487C108FA24AD6E34398007 /* ProcessReaperTests.swift */,
 				5C9BE61216DDB77DF520AD46 /* ProcessRunnerHeldPipeTests.swift */,
 				FFDCCC7C8800A46B6F14FB38 /* PullRequestDisplayTests.swift */,
 				286C76AF9E1E1E67A3006636 /* RepoScannerTests.swift */,
@@ -960,6 +966,7 @@
 				DFF022C3C70EE440961ABC2C /* PerfBudgetTests.swift in Sources */,
 				480E3070DEE4372E86F97B3A /* PersistenceTests.swift in Sources */,
 				476AE98E09B447C3D1D6E2E3 /* ProblemReportTests.swift in Sources */,
+				86CBBA524ACA59B05133A689 /* ProcessReaperTests.swift in Sources */,
 				287A3B564A96F57A4375B22F /* ProcessRunnerHeldPipeTests.swift in Sources */,
 				3C6E9D262D8D5408C0AF0E92 /* PullRequestDisplayTests.swift in Sources */,
 				B01608AB9B2B7C4BA9D9BC7B /* RepoScannerTests.swift in Sources */,
@@ -1060,6 +1067,7 @@
 				DB25F99B36C556685C972632 /* Perf.swift in Sources */,
 				FDC4C56BB3F35DA9AC797455 /* PersistedState.swift in Sources */,
 				87BBC78EB9B11DE5ADD34B60 /* ProblemReport.swift in Sources */,
+				1D2106E9493780C10BF9572C /* ProcessReaper.swift in Sources */,
 				2442452354C88AF7A8F8D897 /* ProcessRunner.swift in Sources */,
 				3FC04CE572113A04B89841A5 /* PullRequest.swift in Sources */,
 				81C562E7B22CBE5141AD2FE3 /* PullRequestReference.swift in Sources */,

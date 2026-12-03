@@ -39,6 +39,11 @@ final class TerminalRegistry {
         Self.end(terminal)
     }
 
+    /// Quitting: end every shell and agent so none outlives the app.
+    func endAll() {
+        for terminal in Array(terminals.values) + Array(drawers.values) { terminal.endNow() }
+    }
+
     func drawer(for id: UUID) -> SessionTerminal? { drawers[id] }
 
     /// A bare login shell, with no hooks and a row ID of its own.

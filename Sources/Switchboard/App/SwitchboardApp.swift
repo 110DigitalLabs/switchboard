@@ -39,7 +39,10 @@ struct SwitchboardApp: App {
         }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                object: nil, queue: .main) { [weak store] _ in
-            MainActor.assumeIsolated { store?.saveNow() }
+            MainActor.assumeIsolated {
+                store?.saveNow()
+                store?.terminals.endAll()
+            }
         }
         // Tests must not read the real Keychain or reach Linear.
         let connector: LinearConnecting = if fakeLinear {
