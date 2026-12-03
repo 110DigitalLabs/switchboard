@@ -44,6 +44,11 @@ enum UpdateInstaller {
         environment["PATH"] = [brewBin, "/usr/bin", "/bin", "/usr/sbin", "/sbin", environment["PATH"]]
             .compactMap { $0 }.joined(separator: ":")
         environment["HOMEBREW_NO_INSTALL_CLEANUP"] = "1"
+        // brew upgrade only refreshes taps when its own auto-update is due, so
+        // a release minutes old would look like nothing to upgrade. A failed
+        // update is not fatal: the upgrade below still reports what it finds.
+        _ = try? await ProcessRunner.run(brew, ["update", "--quiet"],
+                                         environment: environment, timeout: .seconds(5 * 60))
         let output: ProcessRunner.Output
         do {
             output = try await ProcessRunner.run(brew, ["upgrade", "--cask", "switchboard"],
