@@ -218,6 +218,9 @@ final class VoiceInput {
             let text = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal ?? false
             let failed = error != nil
+            if let error = error as NSError? {
+                voiceLog.notice("recognition error \(error.domain, privacy: .public) \(error.code, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
             Task { @MainActor in deliver(text, isFinal, failed) }
         }
     }
@@ -236,6 +239,8 @@ final class VoiceInput {
         return nil
     }
 }
+
+private let voiceLog = Logger(subsystem: "dev.switchboard.Switchboard", category: "Voice")
 
 /// The recognition request the audio thread appends to, swapped from the
 /// main actor at each utterance boundary.
