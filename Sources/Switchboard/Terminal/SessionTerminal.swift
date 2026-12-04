@@ -49,6 +49,11 @@ final class SessionTerminal: NSObject, LocalProcessTerminalViewDelegate {
             execName: ShellEnvironment.loginExecName(for: shell),
             currentDirectory: launch.directory
         )
+        // SwiftTerm's forkpty leaves the PTY master inheritable, so every
+        // later shell would hold every earlier terminal open: closing a row
+        // or quitting would then never hang its terminal up, and the agent
+        // in it, blocked writing to a full terminal, would outlive the app.
+        if let fd = view.process?.childfd { Self.closeOnExec(fd) }
         // Shells with silent startup files print nothing before the prompt.
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -76,6 +81,13 @@ final class SessionTerminal: NSObject, LocalProcessTerminalViewDelegate {
         pendingDraft = nil
         guard let (shell, group) = runningProcesses else { return }
         ProcessReaper.hangUp(shell: shell, foregroundGroup: group)
+    }
+
+    static func closeOnExec(_ fd: Int32) {
+        guard fd >= 0 else { return }
+        let flags = fcntl(fd, F_GETFD)
+        guard flags >= 0 else { return }
+        _ = fcntl(fd, F_SETFD, flags | FD_CLOEXEC)
     }
 
     /// For app quit: signals at once, since nothing runs afterwards.
