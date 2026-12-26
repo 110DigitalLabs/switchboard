@@ -31,9 +31,16 @@ DEFAULT_REPORTS = Path(os.environ.get("SWITCHBOARD_CRASH_REPORTS", HOME / "Libra
 DEFAULT_STATE = HOME / "Library/Application Support/SwitchboardHealth/state.json"
 BUNDLE_ID = "dev.switchboard.Switchboard"
 EXECUTABLE = "Switchboard"
-# Extra places to look for a build's dSYM by UUID, colon-separated; Spotlight
-# is asked first and finds release archives under dist/.
-DSYM_DIRS = [Path(p) for p in os.environ.get("SWITCHBOARD_DSYM_DIRS", "").split(":") if p]
+# The only places a build's dSYM is taken from, colon-separated: the job's own
+# clone's dist/ plus SWITCHBOARD_DSYM_DIRS. Symbol names reach the agent's
+# prompt, so a dSYM anywhere else on disk is not trusted just for its UUID.
+DSYM_DIRS = [Path(p).resolve() for p in
+             [str(HOME / "Library/Application Support/SwitchboardHealth/repo/dist")]
+             + os.environ.get("SWITCHBOARD_DSYM_DIRS", "").split(":") if p]
+# A frame line longer than this is cut; anything outside SAFE_CHARS is dropped.
+FRAME_MAX = 300
+SAFE_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                 " _.,:;+-*&#<>()[]{}=/?!@$%^~|'\"")
 # The main executable's __TEXT address, which atos adds image offsets to.
 TEXT_BASE = 0x100000000
 # How many frames of a hang's stack the report shows.
@@ -144,16 +151,21 @@ def span_findings(window, baseline):
 
 def find_dwarf(uuid):
     """The DWARF file inside the dSYM whose UUID matches, or None."""
+    if not all(c in "0123456789ABCDEFabcdef-" for c in uuid):
+        return None
     candidates = []
-    try:
-        found = subprocess.run(["mdfind", f"com_apple_xcode_dsym_uuids == {uuid}"],
-                               capture_output=True, text=True, timeout=30).stdout.split("\n")
-        candidates += [Path(p) for p in found if p]
-    except (OSError, subprocess.SubprocessError):
-        pass
-    for root in DSYM_DIRS:
-        candidates += sorted(root.glob("**/*.dSYM")) if root.is_dir() else []
+    for root in [r for r in DSYM_DIRS if r.is_dir()]:
+        try:
+            found = subprocess.run(["mdfind", "-onlyin", str(root), f"com_apple_xcode_dsym_uuids == {uuid}"],
+                                   capture_output=True, text=True, timeout=30).stdout.split("\n")
+            candidates += [Path(p) for p in found if p]
+        except (OSError, subprocess.SubprocessError):
+            pass
+        candidates += sorted(root.glob("**/*.dSYM"))
     for path in candidates:
+        path = path.resolve()
+        if not any(path.is_relative_to(root) for root in DSYM_DIRS):
+            continue
         dsyms = sorted(path.glob("dSYMs/*.dSYM")) if path.suffix == ".xcarchive" else [path]
         for dsym in dsyms:
             for dwarf in sorted((dsym / "Contents/Resources/DWARF").glob("*")):
@@ -218,7 +230,15 @@ def symbolicate(events, find=find_dwarf, name=atos):
                 stack.append(f"{EXECUTABLE} {named}" if named else line)
             e["stack"] = stack
     for e in events:
+        if e.get("stack"):
+            e["stack"] = [clean_frame(line) for line in e["stack"] if isinstance(line, str)]
         e["app_frame"] = app_frame(e.get("stack") or [])
+
+
+def clean_frame(line):
+    """A frame line safe to put in the agent's prompt: one line, no backticks,
+    only ordinary symbol characters, at most FRAME_MAX long."""
+    return "".join(c for c in line if c in SAFE_CHARS)[:FRAME_MAX]
 
 
 def app_frame(stack):
