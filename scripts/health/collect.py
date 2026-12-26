@@ -21,6 +21,7 @@ import datetime as dt
 import json
 import os
 import statistics
+import subprocess
 import sys
 from pathlib import Path
 
@@ -29,6 +30,14 @@ DEFAULT_HEALTH = Path(os.environ.get("SWITCHBOARD_HEALTH_DATA", HOME / "Library/
 DEFAULT_REPORTS = Path(os.environ.get("SWITCHBOARD_CRASH_REPORTS", HOME / "Library/Logs/DiagnosticReports"))
 DEFAULT_STATE = HOME / "Library/Application Support/SwitchboardHealth/state.json"
 BUNDLE_ID = "dev.switchboard.Switchboard"
+EXECUTABLE = "Switchboard"
+# Extra places to look for a build's dSYM by UUID, colon-separated; Spotlight
+# is asked first and finds release archives under dist/.
+DSYM_DIRS = [Path(p) for p in os.environ.get("SWITCHBOARD_DSYM_DIRS", "").split(":") if p]
+# The main executable's __TEXT address, which atos adds image offsets to.
+TEXT_BASE = 0x100000000
+# How many frames of a hang's stack the report shows.
+STACK_FRAMES = 40
 
 FIRST_WINDOW = dt.timedelta(days=1)
 BASELINE = dt.timedelta(days=14)
@@ -126,26 +135,138 @@ def span_findings(window, baseline):
     return findings, table
 
 
+# MARK: Stacks
+#
+# A hang may carry `stack`, the main thread's frames when it was
+# noticed, one "Image +0xOFFSET [symbol+delta]" per line, and `uuid`, the
+# executable's. Frames in the executable are named here from its dSYM.
+
+
+def find_dwarf(uuid):
+    """The DWARF file inside the dSYM whose UUID matches, or None."""
+    candidates = []
+    try:
+        found = subprocess.run(["mdfind", f"com_apple_xcode_dsym_uuids == {uuid}"],
+                               capture_output=True, text=True, timeout=30).stdout.split("\n")
+        candidates += [Path(p) for p in found if p]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for root in DSYM_DIRS:
+        candidates += sorted(root.glob("**/*.dSYM")) if root.is_dir() else []
+    for path in candidates:
+        dsyms = sorted(path.glob("dSYMs/*.dSYM")) if path.suffix == ".xcarchive" else [path]
+        for dsym in dsyms:
+            for dwarf in sorted((dsym / "Contents/Resources/DWARF").glob("*")):
+                if dwarf_arch(dwarf, uuid):
+                    return dwarf
+    return None
+
+
+def dwarf_arch(dwarf, uuid):
+    """The architecture of `dwarf` whose UUID is `uuid`, or None."""
+    try:
+        out = subprocess.run(["dwarfdump", "--uuid", str(dwarf)], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0] == "UUID:" and parts[1].upper() == uuid.upper():
+            return parts[2].strip("()")
+    return None
+
+
+def atos(dwarf, arch, offsets):
+    """Names for `offsets` into the executable, in order; None where atos has none."""
+    try:
+        out = subprocess.run(["atos", "-o", str(dwarf), "-arch", arch, "-l", hex(TEXT_BASE)]
+                             + [hex(TEXT_BASE + o) for o in offsets],
+                             capture_output=True, text=True, timeout=60).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return [None] * len(offsets)
+    # atos echoes an address it cannot name.
+    return [None if not line or line.startswith("0x") else line for line in out] + [None] * (len(offsets) - len(out))
+
+
+def parse_frame(line):
+    """("Switchboard", 0x1234) from "Switchboard +0x1234 ..."; (None, None) if it is not one."""
+    parts = line.split(" ", 2)
+    if len(parts) >= 2 and parts[1].startswith("+0x"):
+        try:
+            return parts[0], int(parts[1][3:], 16)
+        except ValueError:
+            pass
+    return None, None
+
+
+def symbolicate(events, find=find_dwarf, name=atos):
+    """Rewrites the executable's frames in each event's `stack` with names from
+    its dSYM, and sets `app_frame` to the innermost of them."""
+    by_uuid = {}
+    for e in events:
+        if e.get("stack") and e.get("uuid"):
+            by_uuid.setdefault(e["uuid"], []).append(e)
+    for uuid, items in by_uuid.items():
+        dwarf = find(uuid)
+        arch = dwarf_arch(dwarf, uuid) if dwarf else None
+        offsets = sorted({o for e in items for image, o in map(parse_frame, e["stack"]) if image == EXECUTABLE})
+        names = dict(zip(offsets, name(dwarf, arch, offsets))) if dwarf and arch and offsets else {}
+        for e in items:
+            stack = []
+            for line in e["stack"]:
+                image, offset = parse_frame(line)
+                named = names.get(offset) if image == EXECUTABLE else None
+                stack.append(f"{EXECUTABLE} {named}" if named else line)
+            e["stack"] = stack
+    for e in events:
+        e["app_frame"] = app_frame(e.get("stack") or [])
+
+
+def app_frame(stack):
+    """The innermost frame in Switchboard's own code, shortened to its function."""
+    for line in stack:
+        image, _ = parse_frame(line)
+        if image == EXECUTABLE:
+            return line  # Not named: "Switchboard +0x..." is the best there is.
+        if line.startswith(EXECUTABLE + " "):
+            return line[len(EXECUTABLE) + 1:].split(" (in ")[0]
+    return None
+
+
+def blame(event):
+    """What a hang is grouped and titled by: its span, else its app frame."""
+    return event.get("span") or event.get("app_frame") or "unknown"
+
+
+def stack_block(event):
+    stack = event.get("stack") or []
+    if not stack:
+        return ""
+    shown = stack[:STACK_FRAMES]
+    more = f"\n... {len(stack) - len(shown)} more" if len(stack) > len(shown) else ""
+    return f"\n\nMain thread when it was noticed ({event['time']}):\n\n```\n" + "\n".join(shown) + more + "\n```"
+
+
 def hang_findings(window, all_events):
     findings = []
     hangs = [e for e in window if e["kind"] == "hang"]
     acted = [e for e in hangs if e.get("active") and e.get("ms", 0) >= HANG_ACT_MS]
-    by_span = {}
+    by_blame = {}
     for e in acted:
-        by_span.setdefault(e.get("span") or "unknown", []).append(e)
-    for span, items in sorted(by_span.items()):
-        worst = max(e["ms"] for e in items)
+        by_blame.setdefault(blame(e), []).append(e)
+    for culprit, items in sorted(by_blame.items()):
+        worst = max(items, key=lambda e: e["ms"])
         versions = sorted({e["version"] for e in items})
         findings.append({
             "versions": versions,
-            "signature": f"hang:{span}",
+            "signature": f"hang:{culprit}",
             "kind": "hang",
             "severity": 2,
-            "title": f"Main thread hung {len(items)}x (worst {worst / 1000:.1f} s) during `{span}`",
-            "evidence": (f"Hangs of at least {HANG_ACT_MS} ms while Switchboard was frontmost. `span` is "
-                         f"the Perf span open on the main thread when the hang was noticed; `unknown` "
-                         f"means none was. Versions: {', '.join(versions)}. Times: "
-                         + ", ".join(e["time"] for e in items[:10])),
+            "title": f"Main thread hung {len(items)}x (worst {worst['ms'] / 1000:.1f} s) during `{culprit}`",
+            "evidence": (f"Hangs of at least {HANG_ACT_MS} ms while Switchboard was frontmost, grouped by "
+                         f"the Perf span open on the main thread when the hang was noticed, else the "
+                         f"innermost frame of Switchboard's own code on its stack; `unknown` means "
+                         f"neither. Versions: {', '.join(versions)}. Times: "
+                         + ", ".join(e["time"] for e in items[:10]) + stack_block(worst)),
         })
     # A hangOngoing with no hang after it: the app never recovered.
     for e in [e for e in window if e["kind"] == "hangOngoing"]:
@@ -153,14 +274,15 @@ def hang_findings(window, all_events):
                         and dt.timedelta(0) <= h["_time"] - e["_time"] <= dt.timedelta(hours=1)
                         for h in all_events)
         if not recovered:
-            span = e.get("span") or "unknown"
+            culprit = blame(e)
             findings.append({
                 "versions": [e["version"]],
-                "signature": f"stuck:{span}",
+                "signature": f"stuck:{culprit}",
                 "kind": "stuck",
                 "severity": 1,
-                "title": f"Main thread stuck and never recovered during `{span}` (force-quit or killed)",
-                "evidence": f"hangOngoing at {e['time']} in {e['version']} with no matching hang event after it.",
+                "title": f"Main thread stuck and never recovered during `{culprit}` (force-quit or killed)",
+                "evidence": (f"hangOngoing at {e['time']} in {e['version']} with no matching hang event after it."
+                             + stack_block(e)),
             })
     return findings, len(hangs), len(acted)
 
@@ -289,6 +411,7 @@ def collect(args):
     events = read_events(args.health) if Path(args.health).is_dir() else []
     window = [e for e in events if since < e["_time"] <= run_time]
     baseline = [e for e in events if since - BASELINE < e["_time"] <= since]
+    symbolicate([e for e in window if e["kind"] in ("hang", "hangOngoing")])
 
     findings = []
     crashes, new_reports = crash_findings(args.reports, seen_reports)

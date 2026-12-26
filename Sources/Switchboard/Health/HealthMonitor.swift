@@ -49,6 +49,7 @@ final class HealthMonitor: NSObject, MXMetricManagerSubscriber, @unchecked Senda
         // The first sample waits a full interval: at launch the footprint is
         // tiny and would make any later sample look like a leak.
         var lastMemory = Date()
+        let main = DispatchQueue.main.sync { ThreadStack.currentThread() }
         while true {
             let sent = SuspendingClock.now
             let answered = DispatchSemaphore(value: 0)
@@ -60,15 +61,21 @@ final class HealthMonitor: NSObject, MXMetricManagerSubscriber, @unchecked Senda
             }
             if answered.wait(timeout: .now() + .milliseconds(500)) == .timedOut {
                 let span = Perf.currentMainSpan
+                // Taken while it is still stuck: by the time it answers, the
+                // culprit is gone from the stack.
+                let stack = ThreadStack.describe(ThreadStack.capture(main))
+                let uuid = ThreadStack.executableUUID
                 // Five seconds in, write it down in case it never ends.
                 if answered.wait(timeout: .now() + .milliseconds(4500)) == .timedOut {
-                    log.record(.hangOngoing, ms: Perf.milliseconds(sent.duration(to: .now)), span: span)
+                    let stuck = ThreadStack.describe(ThreadStack.capture(main))
+                    log.record(.hangOngoing, ms: Perf.milliseconds(sent.duration(to: .now)), span: span,
+                               stack: stuck, uuid: uuid)
                     answered.wait()
                 }
                 let blocked = sent.duration(to: .now)
                 if blocked >= Self.hangThreshold {
                     log.record(.hang, ms: Perf.milliseconds(blocked), span: span,
-                               active: state.withLock { $0 })
+                               active: state.withLock { $0 }, stack: stack, uuid: uuid)
                 }
             }
             if Date().timeIntervalSince(lastMemory) >= Self.memoryInterval, let mb = Perf.footprintMB() {

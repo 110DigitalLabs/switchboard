@@ -13,7 +13,9 @@ final class HealthLog: @unchecked Sendable {
             case span
             /// The main thread answered after `ms`. `span` is what it was
             /// running when the hang was noticed; `active` whether the app
-            /// was frontmost when it recovered.
+            /// was frontmost when it recovered; `stack` the main thread's
+            /// frames at that moment (`ThreadStack.describe`) and `uuid` the
+            /// executable they belong to.
             case hang
             /// The main thread has not answered for `ms` and may never: if no
             /// `hang` follows, the app was force-quit while stuck.
@@ -30,6 +32,8 @@ final class HealthLog: @unchecked Sendable {
         var mb: Double?
         var span: String?
         var active: Bool?
+        var stack: [String]?
+        var uuid: String?
     }
 
     static let retention: TimeInterval = 30 * 24 * 60 * 60
@@ -71,9 +75,10 @@ final class HealthLog: @unchecked Sendable {
     }
 
     func record(_ kind: Event.Kind, name: String? = nil, ms: Double? = nil, mb: Double? = nil,
-                span: String? = nil, active: Bool? = nil, at time: Date = Date()) {
+                span: String? = nil, active: Bool? = nil, stack: [String]? = nil, uuid: String? = nil,
+                at time: Date = Date()) {
         let event = Event(time: time, version: version, kind: kind, name: name, ms: ms, mb: mb,
-                          span: span, active: active)
+                          span: span, active: active, stack: stack, uuid: uuid)
         queue.async { [self] in
             guard let directory, var line = try? encoder.encode(event) else { return }
             line.append(0x0A)

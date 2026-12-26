@@ -22,8 +22,11 @@ hang, regression, memory). Take on a second only if it has the same cause.
 
 1. Find the cause before changing anything. Read the code the stack or span
    points at; `git log -p` on it since the last release tag shows what changed.
-   A hang's `span` names the Perf span open on the main thread at the time
-   (`Perf.begin("…")` in the source); `unknown` means it was outside any span.
+   A hang is titled by the Perf span open on the main thread at the time
+   (`Perf.begin("…")` in the source), else by the innermost frame of
+   Switchboard's own code on the main thread's stack, which the evidence
+   shows; `unknown` means neither was there. Frames still shown as
+   `Switchboard +0x…` had no dSYM to name them.
 2. If you cannot find a cause you can show, change no code. Say what you
    learned in the outcome and stop.
 3. Otherwise, on a new branch `health/<yyyymmdd>-<short-slug>`:
