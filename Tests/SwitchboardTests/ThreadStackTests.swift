@@ -41,7 +41,7 @@ struct ThreadStackTests {
     }
 
     /// What the hang watchdog does: block the main thread, read it from here.
-    @Test func readsTheMainThreadWhileItIsBlocked() async {
+    @Test func readsTheMainThreadWhileItIsBlocked() {
         let main = DispatchQueue.main.sync { ThreadStack.currentThread() }
         let release = DispatchSemaphore(value: 0)
         let blocked = DispatchSemaphore(value: 0)
